@@ -366,8 +366,9 @@ def _listen_for_replies(
         while not stop_event.is_set():
             reply = client.receive_reply()
             if reply is None:
-                ui.print_line("[Client] Server closed the connection.")
-                stop_event.set()
+                if not stop_event.is_set():
+                    ui.print_line("[Client] Server closed the connection.")
+                    stop_event.set()
                 break
             formatted = format_colored_message(reply, client.name)
             ui.print_message(formatted)
@@ -459,6 +460,8 @@ def run_interactive(
                     client.send_message(submitted)
         finally:
             stop_event.set()
+            client.close()
+            listener.join(timeout=1.0)
             ui.cleanup()
 
 

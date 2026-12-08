@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pingr"
+name = "pingg"
 version = "0.1.0"
 description = "A terminal multi-client broadcast chat with colored usernames and join/leave notices"
 readme = "README.md"

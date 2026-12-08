@@ -1,6 +1,6 @@
 # Pingr — Terminal Multi-Client Chat
 
-A PyPI-packaged terminal broadcast chat (`pip install pingr` / `pingr`) with:
+A PyPI-packaged terminal broadcast chat (`pip install pingg` / `pingr`) with:
 - Unique usernames (`{username} already exist` if taken)
 - Colored username labels (green for yourself, distinct colors for others)
 - Yellow `[username joined]` and red `[username left]` notices
@@ -44,7 +44,7 @@ Render's free Web Service tier supports WebSockets over HTTPS (`wss://`), which 
    python -m build
    python -m twine upload dist/*
    ```
-   *(Note: if `pingr` is already taken on PyPI, choose a unique `name` in `pyproject.toml`.)*
+4. *(Package name on PyPI is `pingg`, while the CLI command is `pingr`.)*
 
 ## Run Tests
 
