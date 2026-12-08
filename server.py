@@ -101,6 +101,11 @@ class PingrServer:
                             ok, response = self._register_username(client_id, requested)
                             reply = response if ok else f"__ERR__:{response}"
                             conn.sendall((reply + "\n").encode("utf-8"))
+                            if ok:
+                                self.broadcast(
+                                    f"[{self._usernames[client_id]} joined]",
+                                    exclude_client_id=client_id,
+                                )
                             continue
 
                         print(f"[Client #{client_id}] Received: {message}")

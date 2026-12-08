@@ -12,6 +12,7 @@ from typing import TextIO
 RESET_COLOR = "\033[0m"
 SELF_GREEN = "\033[92m"
 LEAVE_RED = "\033[91m"
+JOIN_YELLOW = "\033[93m"
 REGISTER_PREFIX = "__REGISTER__:"
 OTHER_COLORS = (
     "\033[96m",  # bright cyan
@@ -50,7 +51,9 @@ def get_username_color(username: str, self_username: str | None) -> str:
 
 
 def format_colored_message(message: str, self_username: str | None) -> str:
-    """Color only the username label in a message, or red for '[<user> left]' notices."""
+    """Color only the username label, or system notices ('joined' in yellow, 'left' in red)."""
+    if message.startswith("[") and message.endswith(" joined]"):
+        return f"{JOIN_YELLOW}{message}{RESET_COLOR}"
     if message.startswith("[") and message.endswith(" left]"):
         return f"{LEAVE_RED}{message}{RESET_COLOR}"
     if ": " not in message:

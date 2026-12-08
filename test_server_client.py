@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from client import (
+    JOIN_YELLOW,
     LEAVE_RED,
     OTHER_COLORS,
     RESET_COLOR,
@@ -25,6 +26,14 @@ def wait_for_clients(server: PingrServer, expected: int, timeout: float = 2.0) -
     deadline = time.monotonic() + timeout
     while server.client_count < expected and time.monotonic() < deadline:
         time.sleep(0.01)
+
+
+def receive_chat_message(client: PingrClient) -> str | None:
+    """Read the next non-join message from the server."""
+    while True:
+        msg = client.receive_reply()
+        if msg is None or not (msg.startswith("[") and msg.endswith(" joined]")):
+            return msg
 
 
 class TestServerClient(unittest.TestCase):
@@ -50,9 +59,9 @@ class TestServerClient(unittest.TestCase):
 
             alice.send_message("hello everyone")
 
-            alice_msg = alice.receive_reply()
-            bob_msg = bob.receive_reply()
-            charlie_msg = charlie.receive_reply()
+            alice_msg = receive_chat_message(alice)
+            bob_msg = receive_chat_message(bob)
+            charlie_msg = receive_chat_message(charlie)
 
             self.assertEqual(alice_msg, "Alice: hello everyone")
             self.assertEqual(bob_msg, "Alice: hello everyone")
@@ -81,7 +90,7 @@ class TestServerClient(unittest.TestCase):
 
             for name, client in [("Alice", alice), ("Bob", bob), ("Charlie", charlie)]:
                 for _ in range(expected_total):
-                    msg = client.receive_reply()
+                    msg = receive_chat_message(client)
                     self.assertIsNotNone(msg)
                     assert msg is not None
                     received[name].append(msg)
@@ -194,6 +203,7 @@ class TestServerClient(unittest.TestCase):
         with PingrClient(host="127.0.0.1", port=self.port, name="Bob", timeout=2.0) as bob:
             with PingrClient(host="127.0.0.1", port=self.port, name="Alice", timeout=2.0):
                 wait_for_clients(self.server, 2)
+                self.assertEqual(bob.receive_reply(), "[Alice joined]")
 
             leave_msg = bob.receive_reply()
             self.assertEqual(leave_msg, "[Alice left]")
@@ -202,6 +212,17 @@ class TestServerClient(unittest.TestCase):
                 format_colored_message(leave_msg, self_username="Bob"),
                 f"{LEAVE_RED}[Alice left]{RESET_COLOR}",
             )
+
+    def test_join_notification_broadcast_and_yellow_formatting(self) -> None:
+        with PingrClient(host="127.0.0.1", port=self.port, name="Bob", timeout=2.0) as bob:
+            with PingrClient(host="127.0.0.1", port=self.port, name="Alice", timeout=2.0):
+                join_msg = bob.receive_reply()
+                self.assertEqual(join_msg, "[Alice joined]")
+                assert join_msg is not None
+                self.assertEqual(
+                    format_colored_message(join_msg, self_username="Bob"),
+                    f"{JOIN_YELLOW}[Alice joined]{RESET_COLOR}",
+                )
 
 
 if __name__ == "__main__":
