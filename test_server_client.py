@@ -1,5 +1,6 @@
 """Tests for the multi-client TCP broadcast server and client."""
 
+import io
 import threading
 import time
 import unittest
@@ -10,6 +11,7 @@ from client import (
     OTHER_COLORS,
     RESET_COLOR,
     SELF_GREEN,
+    BottomPrompt,
     PingrClient,
     format_colored_message,
     prompt_username,
@@ -143,6 +145,30 @@ class TestServerClient(unittest.TestCase):
         }
         self.assertGreater(len(colors), 1)
         self.assertNotIn(SELF_GREEN, colors)
+
+    def test_bottom_prompt_preserves_typing_when_message_arrives(self) -> None:
+        stream = io.StringIO()
+        ui = BottomPrompt(stream=stream, rows=24)
+        ui.init_screen(header="Connected")
+
+        for ch in "hel":
+            self.assertIsNone(ui.handle_key(ch))
+        self.assertEqual(ui.current_text, "hel")
+
+        # Incoming message arrives while user is mid-typing
+        ui.print_message("Bob: hey!")
+        output = stream.getvalue()
+        self.assertIn("\033[1;23r", output)
+        self.assertIn("\033[uBob: hey!\n\033[s", output)
+        self.assertIn("\033[24;1H\033[2K> hel", output)
+        self.assertEqual(ui.current_text, "hel")
+
+        # User finishes typing and presses Enter
+        self.assertIsNone(ui.handle_key("l"))
+        self.assertIsNone(ui.handle_key("o"))
+        submitted = ui.handle_key("\r")
+        self.assertEqual(submitted, "hello")
+        self.assertEqual(ui.current_text, "")
 
 
 if __name__ == "__main__":

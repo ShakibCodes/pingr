@@ -2,9 +2,12 @@
 
 import argparse
 import os
+import shutil
 import socket
+import sys
 import threading
 import zlib
+from typing import TextIO
 
 RESET_COLOR = "\033[0m"
 SELF_GREEN = "\033[92m"
@@ -124,25 +127,159 @@ def prompt_username() -> str:
         print("Username cannot be empty. Please try again.")
 
 
-def _listen_for_replies(client: PingrClient, stop_event: threading.Event) -> None:
-    """Continuously print incoming messages from the server until disconnected."""
+class BottomPrompt:
+    """Keeps the writing prompt pinned at the bottom row of the terminal screen."""
+
+    def __init__(
+        self,
+        stream: TextIO | None = None,
+        prompt: str = "> ",
+        rows: int | None = None,
+    ) -> None:
+        self.stream: TextIO = stream if stream is not None else sys.stdout
+        self.prompt = prompt
+        self._fixed_rows = rows
+        self._buffer: list[str] = []
+        self._lock = threading.Lock()
+        self._initialized = False
+
+    def _get_rows(self) -> int:
+        if self._fixed_rows is not None:
+            return max(4, self._fixed_rows)
+        return max(4, shutil.get_terminal_size((80, 24)).lines)
+
+    @property
+    def current_text(self) -> str:
+        with self._lock:
+            return "".join(self._buffer)
+
+    def _redraw_prompt_locked(self, rows: int) -> None:
+        text = "".join(self._buffer)
+        self.stream.write(f"\033[{rows};1H\033[2K{self.prompt}{text}")
+        self.stream.flush()
+
+    def init_screen(self, header: str | None = None) -> None:
+        """Set up the scroll region above the bottom row and draw the initial prompt."""
+        with self._lock:
+            rows = self._get_rows()
+            self.stream.write(f"\033[1;{rows - 1}r\033[2J\033[1;1H")
+            if header:
+                self.stream.write(f"{header}\n")
+            self.stream.write("\033[s")
+            self._initialized = True
+            self._redraw_prompt_locked(rows)
+
+    def show_prompt(self) -> None:
+        """Render the bottom input prompt at the bottom row."""
+        with self._lock:
+            self._redraw_prompt_locked(self._get_rows())
+
+    def print_message(self, message: str) -> None:
+        """Print a message in the upper scroll region while keeping the prompt at the bottom."""
+        with self._lock:
+            rows = self._get_rows()
+            if self._initialized:
+                self.stream.write(f"\033[1;{rows - 1}r\033[u{message}\n\033[s")
+            else:
+                self.stream.write(f"\r\033[2K{message}\n")
+            self._redraw_prompt_locked(rows)
+
+    def print_line(self, line: str) -> None:
+        """Print a status line and restore the terminal scroll region."""
+        with self._lock:
+            rows = self._get_rows()
+            if self._initialized:
+                self.stream.write(f"\033[u{line}\n\033[r\033[{rows};1H\033[2K")
+            else:
+                self.stream.write(f"\r\033[2K{line}\n")
+            self.stream.flush()
+
+    def cleanup(self) -> None:
+        """Reset the terminal scroll region on exit."""
+        with self._lock:
+            if self._initialized:
+                rows = self._get_rows()
+                self.stream.write(f"\033[r\033[{rows};1H\033[2K\n")
+                self.stream.flush()
+                self._initialized = False
+
+    def handle_key(self, ch: str) -> str | None:
+        """Process a single keypress; return submitted text on Enter, or None otherwise."""
+        if ch in {"\r", "\n"}:
+            with self._lock:
+                submitted = "".join(self._buffer).strip()
+                self._buffer.clear()
+                self._redraw_prompt_locked(self._get_rows())
+            return submitted
+
+        if ch in {"\x08", "\x7f"}:  # Backspace / Delete
+            with self._lock:
+                if self._buffer:
+                    self._buffer.pop()
+                    self._redraw_prompt_locked(self._get_rows())
+            return None
+
+        if ch == "\x03":  # Ctrl+C
+            raise KeyboardInterrupt
+
+        if ch == "\x04":  # Ctrl+D
+            raise EOFError
+
+        if ch and ch.isprintable():
+            with self._lock:
+                self._buffer.append(ch)
+                self._redraw_prompt_locked(self._get_rows())
+
+        return None
+
+
+def _read_key() -> str:
+    """Read a single character from stdin (blocking)."""
+    if os.name == "nt":
+        import msvcrt
+
+        ch = msvcrt.getwch()
+        # Ignore extended/special key prefixes (arrows, function keys, etc.)
+        if ch in {"\x00", "\xe0"}:
+            msvcrt.getwch()
+            return ""
+        return ch
+
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        return sys.stdin.read(1)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+
+def _listen_for_replies(
+    client: PingrClient,
+    stop_event: threading.Event,
+    ui: BottomPrompt,
+) -> None:
+    """Continuously print incoming messages above the bottom prompt until disconnected."""
     try:
         while not stop_event.is_set():
             reply = client.receive_reply()
             if reply is None:
-                print("\n[Client] Server closed the connection.")
+                ui.print_line("[Client] Server closed the connection.")
                 stop_event.set()
                 break
             formatted = format_colored_message(reply, client.name)
-            print(f"\r{formatted}\n> ", end="", flush=True)
+            ui.print_message(formatted)
     except OSError:
         if not stop_event.is_set():
-            print("\n[Client] Disconnected from server.")
+            ui.print_line("[Client] Disconnected from server.")
             stop_event.set()
 
 
 def run_interactive(host: str, port: int, name: str | None) -> None:
-    """Run an interactive terminal loop to send messages and display broadcasts."""
+    """Run an interactive terminal loop with a bottom-pinned writing area."""
     enable_ansi_colors()
     if not name:
         try:
@@ -152,33 +289,56 @@ def run_interactive(host: str, port: int, name: str | None) -> None:
             return
 
     stop_event = threading.Event()
+    ui = BottomPrompt()
     with PingrClient(host=host, port=port, name=name) as client:
-        print(
+        banner = (
             f"[Client] Connected as '{name}' to {host}:{port}. "
             "Type a message and press Enter ('quit' to exit)."
         )
+        if sys.stdin.isatty():
+            ui.init_screen(header=banner)
+        else:
+            print(banner)
+
         listener = threading.Thread(
             target=_listen_for_replies,
-            args=(client, stop_event),
+            args=(client, stop_event, ui),
             daemon=True,
         )
         listener.start()
 
-        while not stop_event.is_set():
-            try:
-                text = input("> ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print()
-                break
+        try:
+            if not sys.stdin.isatty():
+                while not stop_event.is_set():
+                    line = sys.stdin.readline()
+                    if not line:
+                        break
+                    text = line.strip()
+                    if not text:
+                        continue
+                    if text.lower() in {"quit", "exit"}:
+                        break
+                    client.send_message(text)
+            else:
+                while not stop_event.is_set():
+                    try:
+                        ch = _read_key()
+                    except (EOFError, KeyboardInterrupt):
+                        break
 
-            if not text:
-                continue
-            if text.lower() in {"quit", "exit"}:
-                break
+                    if not ch:
+                        continue
 
-            client.send_message(text)
+                    submitted = ui.handle_key(ch)
+                    if not submitted:
+                        continue
+                    if submitted.lower() in {"quit", "exit"}:
+                        break
 
-        stop_event.set()
+                    client.send_message(submitted)
+        finally:
+            stop_event.set()
+            ui.cleanup()
 
 
 def main() -> None:
