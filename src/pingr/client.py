@@ -12,9 +12,7 @@ from typing import Any, TextIO
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect as ws_connect
 
-# Replace with your deployed Render WebSocket URL (e.g. "wss://pingr-server.onrender.com")
-# before publishing to PyPI, or set the PINGR_URL environment variable.
-DEFAULT_SERVER_URL = os.environ.get("PINGR_URL", "ws://127.0.0.1:5000")
+DEFAULT_SERVER_URL = os.environ.get("PINGR_URL", "wss://pingr-server.onrender.com")
 
 RESET_COLOR = "\033[0m"
 SELF_GREEN = "\033[92m"
