@@ -1,0 +1,115 @@
+"""Tests for the multi-client TCP broadcast server and client."""
+
+import threading
+import time
+import unittest
+
+from unittest.mock import patch
+
+from client import PingrClient, prompt_username
+from server import PingrServer
+
+
+def wait_for_clients(server: PingrServer, expected: int, timeout: float = 2.0) -> None:
+    """Wait until the server has accepted and registered `expected` clients."""
+    deadline = time.monotonic() + timeout
+    while server.client_count < expected and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+class TestServerClient(unittest.TestCase):
+    def setUp(self) -> None:
+        self.server = PingrServer(host="127.0.0.1", port=0)
+        self.server.start()
+        self.server_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.server_thread.start()
+        self.port = self.server.bound_port
+
+    def tearDown(self) -> None:
+        self.server.stop()
+        self.server_thread.join(timeout=2)
+
+    def test_broadcast_message_to_all_clients(self) -> None:
+        with (
+            PingrClient(host="127.0.0.1", port=self.port, name="Alice", timeout=2.0) as alice,
+            PingrClient(host="127.0.0.1", port=self.port, name="Bob", timeout=2.0) as bob,
+            PingrClient(host="127.0.0.1", port=self.port, name="Charlie", timeout=2.0) as charlie,
+        ):
+            wait_for_clients(self.server, 3)
+            self.assertEqual(self.server.client_count, 3)
+
+            alice.send_message("hello everyone")
+
+            alice_msg = alice.receive_reply()
+            bob_msg = bob.receive_reply()
+            charlie_msg = charlie.receive_reply()
+
+            self.assertEqual(alice_msg, "Alice: hello everyone")
+            self.assertEqual(bob_msg, "Alice: hello everyone")
+            self.assertEqual(charlie_msg, "Alice: hello everyone")
+
+            bob.send_message("hi Alice!")
+            self.assertEqual(alice.receive_reply(), "Bob: hi Alice!")
+            self.assertEqual(bob.receive_reply(), "Bob: hi Alice!")
+            self.assertEqual(charlie.receive_reply(), "Bob: hi Alice!")
+
+    def test_concurrent_clients_all_receive_all_messages(self) -> None:
+        expected_total = 3
+        received: dict[str, list[str]] = {"Alice": [], "Bob": [], "Charlie": []}
+
+        with (
+            PingrClient(host="127.0.0.1", port=self.port, name="Alice", timeout=2.0) as alice,
+            PingrClient(host="127.0.0.1", port=self.port, name="Bob", timeout=2.0) as bob,
+            PingrClient(host="127.0.0.1", port=self.port, name="Charlie", timeout=2.0) as charlie,
+        ):
+            wait_for_clients(self.server, 3)
+            self.assertEqual(self.server.client_count, 3)
+
+            alice.send_message("msg1")
+            bob.send_message("msg2")
+            charlie.send_message("msg3")
+
+            for name, client in [("Alice", alice), ("Bob", bob), ("Charlie", charlie)]:
+                for _ in range(expected_total):
+                    msg = client.receive_reply()
+                    self.assertIsNotNone(msg)
+                    assert msg is not None
+                    received[name].append(msg)
+
+        for name in ("Alice", "Bob", "Charlie"):
+            joined = "\n".join(received[name])
+            self.assertIn("Alice: msg1", joined)
+            self.assertIn("Bob: msg2", joined)
+            self.assertIn("Charlie: msg3", joined)
+
+    def test_custom_reply_function(self) -> None:
+        custom_server = PingrServer(
+            host="127.0.0.1",
+            port=0,
+            reply_fn=lambda cid, msg: f"ACK({cid}): {msg.upper()}",
+        )
+        custom_server.start()
+        thread = threading.Thread(target=custom_server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with (
+                PingrClient(host="127.0.0.1", port=custom_server.bound_port, timeout=2.0) as c1,
+                PingrClient(host="127.0.0.1", port=custom_server.bound_port, timeout=2.0) as c2,
+            ):
+                wait_for_clients(custom_server, 2)
+                self.assertEqual(custom_server.client_count, 2)
+
+                c1.send_message("hello world")
+                self.assertEqual(c1.receive_reply(), "ACK(1): HELLO WORLD")
+                self.assertEqual(c2.receive_reply(), "ACK(1): HELLO WORLD")
+        finally:
+            custom_server.stop()
+            thread.join(timeout=2)
+
+    def test_prompt_username_rejects_empty_input(self) -> None:
+        with patch("builtins.input", side_effect=["", "   ", "Alice"]):
+            self.assertEqual(prompt_username(), "Alice")
+
+
+if __name__ == "__main__":
+    unittest.main()
