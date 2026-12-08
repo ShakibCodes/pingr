@@ -6,7 +6,14 @@ import unittest
 
 from unittest.mock import patch
 
-from client import PingrClient, prompt_username
+from client import (
+    OTHER_COLORS,
+    RESET_COLOR,
+    SELF_GREEN,
+    PingrClient,
+    format_colored_message,
+    prompt_username,
+)
 from server import PingrServer
 
 
@@ -109,6 +116,33 @@ class TestServerClient(unittest.TestCase):
     def test_prompt_username_rejects_empty_input(self) -> None:
         with patch("builtins.input", side_effect=["", "   ", "Alice"]):
             self.assertEqual(prompt_username(), "Alice")
+
+    def test_username_label_coloring_only_colors_label(self) -> None:
+        msg = "Alice: hello world"
+        alice_view = format_colored_message(msg, self_username="Alice")
+        bob_view = format_colored_message(msg, self_username="Bob")
+
+        self.assertEqual(alice_view, f"{SELF_GREEN}Alice{RESET_COLOR}: hello world")
+        self.assertTrue(bob_view.endswith(f"{RESET_COLOR}: hello world"))
+        self.assertFalse(bob_view.startswith(SELF_GREEN))
+        self.assertTrue(any(bob_view.startswith(color) for color in OTHER_COLORS))
+
+        bob_msg = "Bob: hi there"
+        self.assertEqual(
+            format_colored_message(bob_msg, self_username="Bob"),
+            f"{SELF_GREEN}Bob{RESET_COLOR}: hi there",
+        )
+        self.assertFalse(
+            format_colored_message(bob_msg, self_username="Alice").startswith(SELF_GREEN)
+        )
+
+    def test_different_other_users_can_have_different_colors(self) -> None:
+        colors = {
+            format_colored_message(f"{name}: hi", self_username="Me").split(name)[0]
+            for name in ("Alice", "Bob", "Charlie", "Dave")
+        }
+        self.assertGreater(len(colors), 1)
+        self.assertNotIn(SELF_GREEN, colors)
 
 
 if __name__ == "__main__":

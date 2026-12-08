@@ -1,8 +1,56 @@
 """Simple TCP client for connecting to the Pingr broadcast server."""
 
 import argparse
+import os
 import socket
 import threading
+import zlib
+
+RESET_COLOR = "\033[0m"
+SELF_GREEN = "\033[92m"
+OTHER_COLORS = (
+    "\033[96m",  # bright cyan
+    "\033[93m",  # bright yellow
+    "\033[95m",  # bright magenta
+    "\033[94m",  # bright blue
+    "\033[91m",  # bright red
+    "\033[36m",  # cyan
+    "\033[33m",  # yellow
+    "\033[35m",  # magenta
+)
+
+
+def enable_ansi_colors() -> None:
+    """Enable ANSI escape sequence processing on Windows consoles when available."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    except Exception:
+        pass
+
+
+def get_username_color(username: str, self_username: str | None) -> str:
+    """Return green for the local user and a deterministic non-green color for others."""
+    if self_username is not None and username == self_username:
+        return SELF_GREEN
+    index = zlib.crc32(username.encode("utf-8")) % len(OTHER_COLORS)
+    return OTHER_COLORS[index]
+
+
+def format_colored_message(message: str, self_username: str | None) -> str:
+    """Color only the username label in a '<username>: <text>' message."""
+    if ": " not in message:
+        return message
+    sender, body = message.split(": ", 1)
+    color = get_username_color(sender, self_username)
+    return f"{color}{sender}{RESET_COLOR}: {body}"
 
 
 class PingrClient:
@@ -85,7 +133,8 @@ def _listen_for_replies(client: PingrClient, stop_event: threading.Event) -> Non
                 print("\n[Client] Server closed the connection.")
                 stop_event.set()
                 break
-            print(f"\r{reply}\n> ", end="", flush=True)
+            formatted = format_colored_message(reply, client.name)
+            print(f"\r{formatted}\n> ", end="", flush=True)
     except OSError:
         if not stop_event.is_set():
             print("\n[Client] Disconnected from server.")
@@ -94,6 +143,7 @@ def _listen_for_replies(client: PingrClient, stop_event: threading.Event) -> Non
 
 def run_interactive(host: str, port: int, name: str | None) -> None:
     """Run an interactive terminal loop to send messages and display broadcasts."""
+    enable_ansi_colors()
     if not name:
         try:
             name = prompt_username()
