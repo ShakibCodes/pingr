@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from client import (
+    LEAVE_RED,
     OTHER_COLORS,
     RESET_COLOR,
     SELF_GREEN,
@@ -169,6 +170,38 @@ class TestServerClient(unittest.TestCase):
         submitted = ui.handle_key("\r")
         self.assertEqual(submitted, "hello")
         self.assertEqual(ui.current_text, "")
+
+    def test_duplicate_username_rejected_and_reusable_after_leave(self) -> None:
+        with PingrClient(host="127.0.0.1", port=self.port, name="Alice", timeout=2.0):
+            with self.assertRaises(ValueError) as ctx:
+                PingrClient(host="127.0.0.1", port=self.port, name="Alice", timeout=2.0).connect()
+            self.assertEqual(str(ctx.exception), "Alice already exist")
+
+            with self.assertRaises(ValueError) as ctx_case:
+                PingrClient(host="127.0.0.1", port=self.port, name="alice", timeout=2.0).connect()
+            self.assertEqual(str(ctx_case.exception), "alice already exist")
+
+        # Wait briefly for server to process Alice's disconnect before reusing name
+        deadline = time.monotonic() + 2.0
+        while self.server.client_count > 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        with PingrClient(host="127.0.0.1", port=self.port, name="Alice", timeout=2.0) as alice_again:
+            alice_again.send_message("back!")
+            self.assertEqual(alice_again.receive_reply(), "Alice: back!")
+
+    def test_leave_notification_broadcast_and_red_formatting(self) -> None:
+        with PingrClient(host="127.0.0.1", port=self.port, name="Bob", timeout=2.0) as bob:
+            with PingrClient(host="127.0.0.1", port=self.port, name="Alice", timeout=2.0):
+                wait_for_clients(self.server, 2)
+
+            leave_msg = bob.receive_reply()
+            self.assertEqual(leave_msg, "[Alice left]")
+            assert leave_msg is not None
+            self.assertEqual(
+                format_colored_message(leave_msg, self_username="Bob"),
+                f"{LEAVE_RED}[Alice left]{RESET_COLOR}",
+            )
 
 
 if __name__ == "__main__":

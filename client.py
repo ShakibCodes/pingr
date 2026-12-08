@@ -11,6 +11,8 @@ from typing import TextIO
 
 RESET_COLOR = "\033[0m"
 SELF_GREEN = "\033[92m"
+LEAVE_RED = "\033[91m"
+REGISTER_PREFIX = "__REGISTER__:"
 OTHER_COLORS = (
     "\033[96m",  # bright cyan
     "\033[93m",  # bright yellow
@@ -48,7 +50,9 @@ def get_username_color(username: str, self_username: str | None) -> str:
 
 
 def format_colored_message(message: str, self_username: str | None) -> str:
-    """Color only the username label in a '<username>: <text>' message."""
+    """Color only the username label in a message, or red for '[<user> left]' notices."""
+    if message.startswith("[") and message.endswith(" left]"):
+        return f"{LEAVE_RED}{message}{RESET_COLOR}"
     if ": " not in message:
         return message
     sender, body = message.split(": ", 1)
@@ -74,11 +78,29 @@ class PingrClient:
         self._buffer = ""
 
     def connect(self) -> None:
-        """Connect to the TCP server."""
+        """Connect to the TCP server and register username if configured."""
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if self.timeout is not None:
             self._socket.settimeout(self.timeout)
         self._socket.connect((self.host, self.port))
+        if self.name:
+            ok, err = self.register(self.name)
+            if not ok:
+                self.close()
+                raise ValueError(err or f"{self.name} already exist")
+
+    def register(self, username: str) -> tuple[bool, str | None]:
+        """Request username registration with the server."""
+        if self._socket is None:
+            raise RuntimeError("Client is not connected")
+        self._socket.sendall(f"{REGISTER_PREFIX}{username}\n".encode("utf-8"))
+        reply = self.receive_reply()
+        if reply == "__OK__":
+            self.name = username
+            return True, None
+        if reply is not None and reply.startswith("__ERR__:"):
+            return False, reply[len("__ERR__:") :]
+        return False, reply or "Registration failed"
 
     def send_message(self, message: str) -> None:
         """Send a single newline-delimited message to the server."""
@@ -281,16 +303,23 @@ def _listen_for_replies(
 def run_interactive(host: str, port: int, name: str | None) -> None:
     """Run an interactive terminal loop with a bottom-pinned writing area."""
     enable_ansi_colors()
-    if not name:
-        try:
-            name = prompt_username()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return
-
     stop_event = threading.Event()
     ui = BottomPrompt()
-    with PingrClient(host=host, port=port, name=name) as client:
+    with PingrClient(host=host, port=port, name=None) as client:
+        while True:
+            if not name:
+                try:
+                    name = prompt_username()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    return
+
+            ok, err = client.register(name)
+            if ok:
+                break
+            print(err or f"{name} already exist")
+            name = None
+
         banner = (
             f"[Client] Connected as '{name}' to {host}:{port}. "
             "Type a message and press Enter ('quit' to exit)."

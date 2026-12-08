@@ -6,6 +6,9 @@ import threading
 from typing import Callable
 
 
+REGISTER_PREFIX = "__REGISTER__:"
+
+
 class PingrServer:
     """Multi-client TCP server that broadcasts incoming messages to all connected clients."""
 
@@ -22,6 +25,7 @@ class PingrServer:
         self._running = threading.Event()
         self._client_counter = 0
         self._clients: dict[int, socket.socket] = {}
+        self._usernames: dict[int, str] = {}
         self._clients_lock = threading.Lock()
         self._client_threads: list[threading.Thread] = []
 
@@ -54,10 +58,25 @@ class PingrServer:
             except OSError:
                 self._remove_client(cid)
 
-    def _remove_client(self, client_id: int) -> None:
-        """Remove a client from the active registry."""
+    def _remove_client(self, client_id: int) -> str | None:
+        """Remove a client from the active registry and return its username if registered."""
         with self._clients_lock:
             self._clients.pop(client_id, None)
+            return self._usernames.pop(client_id, None)
+
+    def _register_username(self, client_id: int, username: str) -> tuple[bool, str]:
+        """Register a unique username for a client (case-insensitive)."""
+        clean_name = username.strip()
+        if not clean_name:
+            return False, "Username cannot be empty"
+
+        with self._clients_lock:
+            lowered = clean_name.casefold()
+            for existing_id, existing_name in self._usernames.items():
+                if existing_id != client_id and existing_name.casefold() == lowered:
+                    return False, f"{clean_name} already exist"
+            self._usernames[client_id] = clean_name
+            return True, "__OK__"
 
     def _handle_client(self, conn: socket.socket, addr: tuple[str, int], client_id: int) -> None:
         """Handle incoming messages from a single connected client and broadcast them."""
@@ -77,6 +96,13 @@ class PingrServer:
                         if not message:
                             continue
 
+                        if message.startswith(REGISTER_PREFIX):
+                            requested = message[len(REGISTER_PREFIX) :]
+                            ok, response = self._register_username(client_id, requested)
+                            reply = response if ok else f"__ERR__:{response}"
+                            conn.sendall((reply + "\n").encode("utf-8"))
+                            continue
+
                         print(f"[Client #{client_id}] Received: {message}")
                         if self.reply_fn is not None:
                             formatted = self.reply_fn(client_id, message)
@@ -88,8 +114,10 @@ class PingrServer:
             if self._running.is_set():
                 print(f"[Client #{client_id}] Connection error: {exc}")
         finally:
-            self._remove_client(client_id)
+            left_username = self._remove_client(client_id)
             print(f"[Client #{client_id}] Disconnected")
+            if left_username and self._running.is_set():
+                self.broadcast(f"[{left_username} left]")
 
     def start(self) -> None:
         """Bind and start listening for incoming client connections."""
@@ -139,6 +167,7 @@ class PingrServer:
         with self._clients_lock:
             clients = list(self._clients.values())
             self._clients.clear()
+            self._usernames.clear()
 
         for conn in clients:
             try:
