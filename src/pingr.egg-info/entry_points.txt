@@ -1,0 +1,3 @@
+[console_scripts]
+pingr = pingr.client:main
+pingr-server = pingr.server:main

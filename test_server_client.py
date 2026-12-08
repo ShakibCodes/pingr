@@ -15,10 +15,11 @@ from client import (
     SELF_GREEN,
     BottomPrompt,
     PingrClient,
+    PingrWSClient,
     format_colored_message,
     prompt_username,
 )
-from server import PingrServer
+from server import PingrServer, PingrWSServer
 
 
 def wait_for_clients(server: PingrServer, expected: int, timeout: float = 2.0) -> None:
@@ -223,6 +224,29 @@ class TestServerClient(unittest.TestCase):
                     format_colored_message(join_msg, self_username="Bob"),
                     f"{JOIN_YELLOW}[Alice joined]{RESET_COLOR}",
                 )
+
+    def test_websocket_server_and_clients_end_to_end(self) -> None:
+        ws_server = PingrWSServer(host="127.0.0.1", port=0)
+        ws_server.start()
+        ws_thread = threading.Thread(target=ws_server.serve_forever, daemon=True)
+        ws_thread.start()
+        url = f"ws://127.0.0.1:{ws_server.bound_port}"
+        try:
+            with PingrWSClient(url=url, name="Bob", timeout=2.0) as bob:
+                with self.assertRaises(ValueError) as ctx:
+                    PingrWSClient(url=url, name="Bob", timeout=2.0).connect()
+                self.assertEqual(str(ctx.exception), "Bob already exist")
+
+                with PingrWSClient(url=url, name="Alice", timeout=2.0) as alice:
+                    self.assertEqual(bob.receive_reply(), "[Alice joined]")
+                    alice.send_message("hello via ws")
+                    self.assertEqual(bob.receive_reply(), "Alice: hello via ws")
+                    self.assertEqual(alice.receive_reply(), "Alice: hello via ws")
+
+                self.assertEqual(bob.receive_reply(), "[Alice left]")
+        finally:
+            ws_server.stop()
+            ws_thread.join(timeout=2)
 
 
 if __name__ == "__main__":
